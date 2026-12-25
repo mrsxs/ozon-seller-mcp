@@ -403,7 +403,7 @@ async function send(op, body, shop, agent, shopHints) {
       const text = await readErrorText(response, !op.read_only, 4096);
       let hint = '检查查询参数与官方接口版本。';
       if (response.status === 401 || response.status === 403) hint = '检查密钥有效期、角色权限、允许网络和店铺要约状态。';
-      if (shopHints) hint += deniedHint(op, body, response.status, shop);
+      if (shopHints) hint += deniedHint(op, body, response.status, shop, text);
       if (response.status === 429) {
         const rule = rateLimitText(op.path);
         hint = `已触发 Ozon 限流${rule ? `（官方限制：${rule}）` : ''}；Retry-After=${Math.ceil(delay / 1000)} 秒，请告知用户稍后再查。`;

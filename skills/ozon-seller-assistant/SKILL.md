@@ -36,8 +36,8 @@ metadata:
 ## 多店铺与查不到商品
 
 - `ozon_status` 返回 `shops` 时说明配了多家店：访问 Ozon 的工具都有可选参数 `shop`，不填就用 `default_shop`。用户说了店名就传对应的 `shop`；没说时，在回复里写明用的是哪家店。
-- 按 SKU/货号查不到商品（空列表、只返回一部分、404、403）时，先用 `ozon_product_detail` 换 `shop` 逐店查一次；找到后，后续查询都传这家店。都查不到再核对标识符类型，并告诉用户查过哪些店。
-- `/v1/analytics/product-queries` 的 `BY_SEARCHES`、`BY_VIEWS`、`BY_CONVERSION`、`BY_GMV` 只是排序方式。查一次即可；报 403 时不要换排序重试。例外：`/v1/analytics/product-queries/details` 按 `BY_VIEWS`、`BY_POSITION`、`BY_CONVERSION` 排序需要 Premium 或 Premium Plus 订阅，没有订阅时用 `BY_SEARCHES`。
+- 按 SKU/货号查不到商品（空列表、只返回一部分、404）时，先用 `ozon_product_detail` 换 `shop` 逐店查一次；找到后，后续查询都传这家店。都查不到再核对标识符类型，并告诉用户查过哪些店。
+- `/v1/analytics/product-queries` 的 `BY_SEARCHES`、`BY_VIEWS`、`BY_CONVERSION`、`BY_GMV` 只是排序方式。查一次即可。日期：`date_to` 取 2 天前或更早（不能含今天），`date_from` 不早于 30 天前；没有 Premium 订阅的店超出这个范围会报 403，换店、换排序都没用。`/v1/analytics/product-queries/details` 按 `BY_VIEWS`、`BY_POSITION`、`BY_CONVERSION` 排序需要 Premium 或 Premium Plus 订阅，没有订阅时用 `BY_SEARCHES`。
 - 换店只用于只读查询。写操作的店铺由用户指定，不能因为报错就换一家店执行。
 
 ## 限流（必须告知用户）

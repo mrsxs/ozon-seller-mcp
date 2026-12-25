@@ -1,4 +1,4 @@
-// A product asked for with the wrong shop's credentials: Ozon answers 200-but-empty, 404 or 403,
+// A product asked for with the wrong shop's credentials: Ozon answers 200-but-empty or 404,
 // none of which says "wrong shop". The results must.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -21,8 +21,8 @@ const routes = () => {
     '/v3/product/info/list': () => (own(calls.at(-1).init) ? { items: SKUS.map((sku, i) => ({ id: i + 1, name: 'x', sources: [{ sku: Number(sku) }] })) } : { items: [] }),
     '/v4/product/info/attributes': () => (own(calls.at(-1).init) ? { result: [{ id: 9 }] } : json({ code: 5, message: 'nf' }, 404)),
     '/v3/product/list': () => ({ result: { items: [], total: 0, last_id: '' } }),
-    [QUERIES]: () => (own(calls.at(-1).init) ? { items: [{ sku: '111' }] } : json({ code: 7, message: 'denied' }, 403)),
-    [`${QUERIES}/details`]: () => json({ code: 7, message: 'denied' }, 403),
+    [QUERIES]: () => (own(calls.at(-1).init) ? { items: [{ sku: '111' }] } : json({ code: 5, message: 'not found' }, 404)),
+    [`${QUERIES}/details`]: () => json({ code: 5, message: 'not found' }, 404),
     '/v1/product/import/prices': () => json({ code: 5, message: 'nf' }, 404),
     '/v1/seller/info': () => json({ message: 'denied' }, 403),
   });
@@ -49,7 +49,7 @@ test('not in shop: an empty product lookup names the shop used and the shops lef
   });
 });
 
-test('not in shop: 404 and 403 on named products point at the shop, and re-sorting is ruled out', async () => {
+test('not in shop: a 404 on named products points at the shop', async () => {
   await withEnv({ OZON_SHOPS: SHOPS }, async () => {
     routes();
     const missing = await api('/v4/product/info/attributes', { filter: { sku: SKUS, visibility: 'ALL' }, limit: 3 });
@@ -58,10 +58,7 @@ test('not in shop: 404 and 403 on named products point at the shop, and re-sorti
 
     for (const [path, body] of [[QUERIES, PERIOD], [`${QUERIES}/details`, { ...PERIOD, limit_by_sku: 15 }]]) {
       const denied = (await api(path, { ...body, sort_by: 'BY_SEARCHES' })).content[0].text;
-      assert.match(denied, /HTTP 403/);
-      assert.match(denied, /角色权限/, 'the key itself can still be the cause');
-      assert.match(denied, /店铺「alpha」.*beta/);
-      assert.match(denied, /sort_by.*不要/);
+      assert.match(denied, /HTTP 404.*店铺「alpha」.*beta/);
     }
   });
 });
@@ -133,7 +130,7 @@ test('not in shop: a follow-up call that fails for a product already found does 
 
 test('not in shop: every spelling of the product filter is recognised', async () => {
   await withEnv({ OZON_SHOPS: SHOPS }, async () => {
-    const denied = () => json({ code: 7, message: 'denied' }, 403);
+    const denied = () => json({ code: 5, message: 'not found' }, 404);
     mockOzon({ '/v1/product/info/stocks-by-warehouse/fbo': denied, '/v1/product/action/timer/status': denied, '/v2/review/list': denied });
     for (const [path, body] of [
       ['/v1/product/info/stocks-by-warehouse/fbo', { offer_ids: ['A-1'], limit: 10 }],
@@ -141,7 +138,7 @@ test('not in shop: every spelling of the product filter is recognised', async ()
       ['/v2/review/list', { filters: { skus: ['111'] }, limit: 20 }],
     ]) {
       const { text } = (await api(path, body)).content[0];
-      assert.match(text, /HTTP 403.*店铺「alpha」.*beta/, `${path}: ${text}`);
+      assert.match(text, /HTTP 404.*店铺「alpha」.*beta/, `${path}: ${text}`);
     }
   });
 });
@@ -191,12 +188,50 @@ test('not in shop: empty stock and price lookups get the hint, later pages do no
   });
 });
 
-test('not in shop: a sort that needs a subscription is named instead of ruling out other sorts', async () => {
+// Live answers of 2026-12-25: a shop without Premium gets 403 for these periods, one with Premium 400.
+test('search queries: a refused period is explained by the dates, never by the shop', async () => {
   await withEnv({ OZON_SHOPS: SHOPS }, async () => {
-    routes();
-    const denied = async (sort_by) => (await api(`${QUERIES}/details`, { ...PERIOD, limit_by_sku: 15, sort_by })).content[0].text;
-    assert.match(await denied('BY_VIEWS'), /Premium.*BY_SEARCHES/);
-    assert.doesNotMatch(await denied('BY_VIEWS'), /不要换排序/);
-    assert.match(await denied('BY_SEARCHES'), /不要换排序/);
+    const refuse = (body) => (body.sort_by === 'BY_VIEWS'
+      ? json({ code: 7, message: "Analytics isn't available for requested parameters" }, 403) : body.date_to?.startsWith('2026-11')
+      ? json({ code: 3, message: 'There is no data for the specified period' }, 400)
+      : json({ code: 7, message: 'Analytics for the specified period is available starting from the premium subscription' }, 403));
+    mockOzon({ [QUERIES]: refuse, [`${QUERIES}/details`]: refuse });
+    const text = async (path, extra) => (await api(path, { ...PERIOD, ...extra })).content[0].text;
+    const details = { limit_by_sku: 15 };
+    for (const out of [
+      await text(QUERIES, { sort_by: 'BY_GMV' }),
+      await text(QUERIES, { date_to: '2026-11-01T00:00:00Z', date_from: '2026-10-20T00:00:00Z' }),
+      await text(`${QUERIES}/details`, { ...details, sort_by: 'BY_SEARCHES' }),
+    ]) {
+      assert.match(out, /date_to 取 2 天前.*Premium.*换排序重试没有用/);
+      assert.match(out, /specified period/, "Ozon's own message is kept");
+      assert.doesNotMatch(out, /beta/);
+    }
+    const paid = await text(`${QUERIES}/details`, { ...details, sort_by: 'BY_VIEWS' });
+    assert.match(paid, /BY_VIEWS.*Premium.*BY_SEARCHES/);
+    assert.doesNotMatch(paid, /换排序重试没有用|beta/);
+  });
+});
+
+test('search queries: dates are only blamed when Ozon says so', async () => {
+  await withEnv({ OZON_SHOPS: SHOPS }, async () => {
+    mockOzon({
+      [QUERIES]: () => json({ code: 7, message: 'method is not allowed for this role' }, 403),
+      [`${QUERIES}/details`]: () => json({ code: 3, message: 'limit_by_sku must be at most 15' }, 400),
+    });
+    const role = (await api(QUERIES, PERIOD)).content[0].text;
+    assert.match(role, /HTTP 403.*角色权限/);
+    assert.doesNotMatch(role, /date_to|排序|beta/);
+    const limit = (await api(`${QUERIES}/details`, { ...PERIOD, limit_by_sku: 500 })).content[0].text;
+    assert.match(limit, /HTTP 400.*limit_by_sku must be/);
+    assert.doesNotMatch(limit, /date_to|排序/);
+  });
+});
+
+test('not in shop: a 403 on other product reads still mentions the shop next to the key', async () => {
+  await withEnv({ OZON_SHOPS: SHOPS }, async () => {
+    mockOzon({ '/v1/product/info/stocks-by-warehouse/fbo': () => json({ code: 7, message: 'denied' }, 403) });
+    const { text } = (await api('/v1/product/info/stocks-by-warehouse/fbo', { skus: SKUS, limit: 10 })).content[0];
+    assert.match(text, /HTTP 403.*角色权限.*也可能.*店铺「alpha」.*beta/);
   });
 });

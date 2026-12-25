@@ -1,5 +1,5 @@
-// Ozon never says "wrong shop": a product the account does not own can come back as 200 without
-// it, 404 or 403. These hints name the shop whose credentials were used and what to try next.
+// Ozon never says "wrong shop": a product the account does not own comes back as 200 without it, or
+// as 404. These hints name the shop whose credentials were used and what to try next.
 import { currentShop, hasSeller, multiShop, shops } from './shops.js';
 
 // Request field -> the kind of id it holds.
@@ -37,11 +37,17 @@ const ROW_IDS = {
 const QUERIES = '/v1/analytics/product-queries';
 const PAID_SORTS = new Set(['BY_VIEWS', 'BY_POSITION', 'BY_CONVERSION']); // on /details only, per the official spec
 
-function sortNote(path, body) {
-  if (path === `${QUERIES}/details` && PAID_SORTS.has(body.sort_by)) {
-    return '另外，该接口按 BY_VIEWS、BY_POSITION、BY_CONVERSION 排序需要 Premium 或 Premium Plus 订阅，没有订阅请改用 BY_SEARCHES。';
+// Checked against live shops on 2026-12-25: a period that includes today or starts more than a month
+// ago is refused with 403 without Premium and 400 with it, both naming "the specified period". A SKU
+// of another shop gets 404 here, so a 400/403 says nothing about the shop.
+const isQueries = (path) => path === QUERIES || path === `${QUERIES}/details`;
+
+function queriesNote(path, body, status, message) {
+  if (/specified period/i.test(message)) {
+    return '是日期的问题：date_to 取 2 天前或更早（不能含今天），date_from 不早于 30 天前；更早的数据需要 Premium 订阅，且只能按周查。换排序重试没有用。';
   }
-  return path === QUERIES || path === `${QUERIES}/details` ? 'sort_by 只改变排序，不要换排序重试。' : '';
+  return status === 403 && path !== QUERIES && PAID_SORTS.has(body.sort_by)
+    ? '也可能是排序的问题：该接口按 BY_VIEWS、BY_POSITION、BY_CONVERSION 排序需要 Premium 或 Premium Plus 订阅，没有订阅请改用 BY_SEARCHES。' : '';
 }
 
 function shopNote(shop) {
@@ -82,10 +88,12 @@ export function lookupHint(path, body, data, shop = currentShop()) {
   return missing.length ? notFound(path, shop, missing) : undefined;
 }
 
-// For a 403/404. Reads only: pointing a failed write at another shop would invite changing the wrong shop.
-export function deniedHint(op, body, status, shop) {
-  if (!op.read_only || ![403, 404].includes(status) || !namedProducts(body).length || narrowed(body)) return '';
+// What to add to a failed read; `message` is Ozon's own error text. Reads only: pointing a failed
+// write at another shop would invite changing the wrong shop.
+export function deniedHint(op, body, status, shop, message) {
+  if (!op.read_only) return '';
+  if (isQueries(op.path) && status !== 404) return queriesNote(op.path, body, status, message);
+  if (![403, 404].includes(status) || !namedProducts(body).length || narrowed(body)) return '';
   if (status === 404 && LOOKUPS[op.path]) return notFound(op.path, shop);
-  return `也可能是查询的商品不属于这家店：${shopNote(shop)}可先用 ozon_product_detail 确认商品在哪家店。`
-    + (status === 403 ? sortNote(op.path, body) : '');
+  return `也可能是查询的商品不属于这家店：${shopNote(shop)}可先用 ozon_product_detail 确认商品在哪家店。`;
 }

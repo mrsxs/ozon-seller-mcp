@@ -33,6 +33,13 @@ metadata:
 - 解读顺序：点击率低 → 主图/价格/标题；点击率正常但加购率低 → 详情页；加购正常但下单率低 → 价格与竞品；DRR 高于毛利率 → 降出价或停投。
 - 其他广告接口用 `ozon_ads_api_catalog` 搜索后 `ozon_ads_api_call` 调用；改出价、启停活动属于写操作，只读模式下会被拦截。
 
+## 多店铺与查不到商品
+
+- `ozon_status` 返回 `shops` 时说明配了多家店：访问 Ozon 的工具都有可选参数 `shop`，不填就用 `default_shop`。用户说了店名就传对应的 `shop`；没说时，在回复里写明用的是哪家店。
+- 按 SKU/货号查不到商品（空列表、只返回一部分、404、403）时，先用 `ozon_product_detail` 换 `shop` 逐店查一次；找到后，后续查询都传这家店。都查不到再核对标识符类型，并告诉用户查过哪些店。
+- `/v1/analytics/product-queries` 的 `BY_SEARCHES`、`BY_VIEWS`、`BY_CONVERSION`、`BY_GMV` 只是排序方式。查一次即可；报 403 时不要换排序重试。例外：`/v1/analytics/product-queries/details` 按 `BY_VIEWS`、`BY_POSITION`、`BY_CONVERSION` 排序需要 Premium 或 Premium Plus 订阅，没有订阅时用 `BY_SEARCHES`。
+- 换店只用于只读查询。写操作的店铺由用户指定，不能因为报错就换一家店执行。
+
 ## 限流（必须告知用户）
 
 - 工具说明或结果中出现“⚠ 限流”/`rate_limit` 时，在回复中告诉用户该官方限制。

@@ -1,5 +1,6 @@
 // One-call answers for common seller questions. Each tool fans out to the
 // official endpoints (in parallel where possible) and returns compact rows.
+import { lookupHint } from './hints.js';
 import { request } from './http.js';
 
 const DAY = 86_400_000;
@@ -21,20 +22,21 @@ class Run {
   sources = new Set();
   started = performance.now();
 
-  async call(label, endpoint, body) {
+  async call(label, endpoint, body, options) {
     const t = performance.now();
     this.sources.add(endpoint);
     try {
-      return (await request(endpoint, body)).data;
+      return (await request(endpoint, body, 'POST', options)).data;
     } finally {
       if (label) this.timing_ms[label] = Math.round(performance.now() - t);
     }
   }
 
-  // Secondary data: a failure becomes a note instead of failing the whole answer.
+  // Secondary data: a failure becomes a note instead of failing the whole answer. It is about
+  // products this shop just returned, so the note must not suggest looking in another shop.
   async optional(label, endpoint, body) {
     try {
-      return await this.call(label, endpoint, body);
+      return await this.call(label, endpoint, body, { shopHints: false });
     } catch (error) {
       this.notes.push(`${label}（${endpoint}）失败，相关字段缺失：${error.message}`);
       return null;
@@ -230,7 +232,8 @@ async function productOverview(args) {
   for (const [arg, field] of Object.entries({ offer_ids: 'offer_id', product_ids: 'product_id' })) {
     if (args[arg]) filter[field] = args[arg];
   }
-  const list = await run.call('商品列表', '/v3/product/list', { filter, limit, ...(args.last_id ? { last_id: args.last_id } : {}) });
+  const body = { filter, limit, ...(args.last_id ? { last_id: args.last_id } : {}) };
+  const list = await run.call('商品列表', '/v3/product/list', body);
   const result = list?.result ?? {};
   const ids = (result.items ?? []).map((i) => String(i.product_id));
   const info = ids.length ? await run.optional('商品详情', '/v3/product/info/list', { product_id: ids }) : null;
@@ -256,6 +259,7 @@ async function productOverview(args) {
     visibility: filter.visibility, total, returned: items.length,
     has_more: hasMore, next_last_id: hasMore ? result.last_id : undefined,
     items,
+    hint: lookupHint('/v3/product/list', body, list),
     pagination_hint: hasMore ? '如需下一页，把 next_last_id 作为 last_id 再调用本工具。' : undefined,
   });
 }
@@ -266,9 +270,10 @@ async function productDetail(args) {
   if (given.length !== 1) throw new Error('offer_ids、skus、product_ids 必须且只能填写一种。');
   const key = given[0];
   const field = ID_TYPES[key];
-  const info = await run.call('商品详情', '/v3/product/info/list', { [field]: args[key] });
+  const body = { [field]: args[key] };
+  const info = await run.call('商品详情', '/v3/product/info/list', body);
   const products = info?.items ?? [];
-  if (!products.length) return run.finish({ count: 0, items: [], hint: '没有找到对应商品，请核对标识符类型（货号/SKU/product_id）。' });
+  if (!products.length) return run.finish({ count: 0, items: [], hint: lookupHint('/v3/product/info/list', body, info) });
   const productIds = products.map((p) => String(p.id));
   const skus = [...new Set(products.flatMap((p) => (p.sources ?? []).map((s) => String(s.sku))))];
   const [attrs, prices, fbs, fbo] = await Promise.all([
@@ -304,7 +309,7 @@ async function productDetail(args) {
       attributes: attr ? namedAttributes(attr, names, args.max_attribute_length ?? 500) : undefined,
     };
   });
-  return run.finish({ count: items.length, items });
+  return run.finish({ count: items.length, items, hint: lookupHint('/v3/product/info/list', body, info) });
 }
 
 async function stockOverview(args) {

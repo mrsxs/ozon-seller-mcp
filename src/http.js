@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Agent, EnvHttpProxyAgent, FormData, ProxyAgent, fetch as undiciFetch } from 'undici';
 import { OzonError, RateLimitError } from './errors.js';
+import { deniedHint, lookupHint } from './hints.js';
 import { redact } from './privacy.js';
 import {
   DEFAULT_RETRY_MS, MAX_RETRY_WAIT_MS, admitRetry, admitSend, afterSuccess, awaitCooldown, beforeRequest, noteRateLimited, parseRetryAfter,
@@ -321,7 +322,8 @@ export async function readErrorText(response, write, limit) {
 // `signal` ends it early, rejecting.
 export const sleep = (ms, signal) => wait(ms, undefined, { ref: false, signal });
 
-export async function request(endpoint, body = {}, method = 'POST') {
+// `shopHints: false` is for follow-up calls about products already found in this shop.
+export async function request(endpoint, body = {}, method = 'POST', { shopHints = true } = {}) {
   const op = findOperation(endpoint, method);
   if (!op) throw new OzonError('接口路径或 HTTP 方法未在官方规范中登记，未发送请求。');
   // This gate runs before validation, file reads, credential access, and network I/O.
@@ -334,10 +336,10 @@ export async function request(endpoint, body = {}, method = 'POST') {
   const agent = getDispatcher();
   // Identical concurrent reads of a rate-limited endpoint share one request; limits count per account.
   const scope = shop.clientId;
-  return shareInflight(op, body, () => beforeRequest(op, body, Date.now(), scope) ?? send(op, body, shop, agent), scope);
+  return shareInflight(op, body, () => beforeRequest(op, body, Date.now(), scope) ?? send(op, body, shop, agent, shopHints), scope);
 }
 
-async function send(op, body, shop, agent) {
+async function send(op, body, shop, agent, shopHints) {
   const endpoint = op.path;
   const headers = { 'Client-Id': shop.clientId, 'Api-Key': shop.apiKey, Accept: 'application/json', 'User-Agent': USER_AGENT };
   let payload;
@@ -401,6 +403,7 @@ async function send(op, body, shop, agent) {
       const text = await readErrorText(response, !op.read_only, 4096);
       let hint = '检查查询参数与官方接口版本。';
       if (response.status === 401 || response.status === 403) hint = '检查密钥有效期、角色权限、允许网络和店铺要约状态。';
+      if (shopHints) hint += deniedHint(op, body, response.status, shop);
       if (response.status === 429) {
         const rule = rateLimitText(op.path);
         hint = `已触发 Ozon 限流${rule ? `（官方限制：${rule}）` : ''}；Retry-After=${Math.ceil(delay / 1000)} 秒，请告知用户稍后再查。`;
@@ -424,6 +427,7 @@ async function send(op, body, shop, agent) {
       elapsed_ms: Math.round(performance.now() - start),
       rate_limit_remaining: response.headers.get('ratelimit-remaining'),
       data: redact(data),
+      hint: shopHints ? lookupHint(op.path, body, data, shop) : undefined,
     };
     afterSuccess(op, body, result, Date.now(), scope);
     return result;

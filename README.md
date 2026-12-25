@@ -73,6 +73,7 @@ Windows 上如果客户端找不到 `npx`，把 `command` 改为 `"cmd"`，`args
 
 - 访问 Ozon 的工具（含组合工具、广告工具）都多一个可选参数 `shop`（店铺名），不填用默认店。结果里的 `shop` 字段写明实际用哪家店的凭证查的。只在本地运行的工具（`ozon_status`、目录、说明、校验、报告）没有这个参数。
 - **市场数据固定走 `market` 店**：类目大盘 `/v1/analytics/category/comparison`、全站热搜词 `/v1/search-queries/top`、`/v1/search-queries/text` 要 Premium Pro 订阅，结果和查询的店铺无关，所以不论 `shop` 填哪家，都用市场数据店的凭证查。本店相关的数据（销量、商品搜索词、价格指数、广告）一律用各自店的凭证。
+- **查不到商品时先核对店铺**：用 A 店的凭证查 B 店的商品，Ozon 不会说明店铺不对，可能返回空列表、只返回一部分、404 或 403。这时结果和报错会写明缺了哪些商品、本次用的是哪家店，并列出可以用 `shop` 换着查的其他店（仅限只读查询）。
 - 限流和 5 分钟读缓存按店铺（Client-Id）分开计；广告令牌每家店各一个。
 - 配置有错（JSON 不合法、缺凭证、重名、未知字段、两家店填了同一个 `client_id` / `perf_client_id`、两家都标 `market`）启动时直接报错，报错只说第几项哪个字段，不回显密钥。所有店的密钥都会从结果和报错里隐藏。
 - `ozon_status` 列出每家店的名称、Client-Id、是否默认 / 市场店、是否配了 Seller API / 广告凭证，不含密钥。
@@ -105,7 +106,7 @@ Windows 上如果客户端找不到 `npx`，把 `command` 改为 `"cmd"`，`args
 | `VLESS_WS_FAILED` / 经 VLESS 节点的 `ECONNRESET` | 节点握手失败或 UUID 不对：核对链接里的 UUID、host、path，确认节点没过期 |
 | `SELF_SIGNED_CERT_IN_CHAIN` 等证书错误 | 杀毒软件或公司网关在扫描 HTTPS。关闭 HTTPS 扫描，或在 `env` 加 `"NODE_OPTIONS": "--use-system-ca"`（Node ≥ 22.15） |
 | `ENOTFOUND` | DNS 解析失败 |
-| `HTTP 401/403` | 网络已通，检查 Client ID、API Key 和权限 |
+| `HTTP 401/403` | 网络已通，检查 Client ID、API Key 和权限；按 SKU 查询时报 403，也可能是商品不属于当前店铺，见「多店铺」 |
 
 ## 工具
 
